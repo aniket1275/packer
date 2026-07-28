@@ -163,8 +163,41 @@ fn draw_packages(frame: &mut Frame, area: Rect, app: &mut AppState) {
 }
 
 fn draw_details(frame: &mut Frame, area: Rect, app: &mut AppState) {
-    let mut packages: Vec<_> = app.selected_packages.iter().collect();
+    //--------------------------------------------------------
+    // If PTY is running, render interactive terminal
+    //--------------------------------------------------------
+    let style = border_style(app, Focus::Details);
 
+    if let Some(term) = app.terminal.as_mut() {
+        frame.render_widget(
+            Block::default()
+                .title("[D]etails")
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(style),
+            area,
+        );
+
+        let inner = area.inner(ratatui::layout::Margin {
+            horizontal: 1,
+            vertical: 1,
+        });
+
+        term.resize(inner.height, inner.width).ok();
+        term.draw(frame, inner);
+
+        return;
+    }
+
+    if app.terminal.is_some() {
+        println!("PTY ACTIVE");
+    }
+
+    //--------------------------------------------------------
+    // Otherwise show package information
+    //--------------------------------------------------------
+
+    let mut packages: Vec<_> = app.selected_packages.iter().collect();
     packages.sort();
 
     let text = if let Some(index) = app.package_state.selected() {
@@ -172,8 +205,8 @@ fn draw_details(frame: &mut Frame, area: Rect, app: &mut AppState) {
             if let Some(package) = app.packages_db.get(*package_name) {
                 format!(
                     "Name        : {}\n\
-                     Manager     : {}\n\
-                     Description : {}\n",
+Manager     : {}\n\
+Description : {}\n",
                     package.name, package.manager, package.description,
                 )
             } else {

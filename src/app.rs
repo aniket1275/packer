@@ -1,8 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
+use color_eyre::Result;
+use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::widgets::ListState;
 
-use crate::data::{Group, OptionItem, Package, default_groups, default_options, default_packages};
+use crate::{
+    data::{Group, OptionItem, Package, default_groups, default_options, default_packages},
+    pty::PtyTerminal,
+};
 
 #[derive(Debug, Default, PartialEq, Eq, Clone, Copy)]
 pub enum Focus {
@@ -15,21 +20,33 @@ pub enum Focus {
 }
 
 pub struct AppState {
-    // ========= UI =========
+    //=========================================================
+    // UI
+    //=========================================================
     pub focus: Focus,
 
     pub group_state: ListState,
     pub option_state: ListState,
     pub package_state: ListState,
 
-    // ========= Databases =========
+    //=========================================================
+    // Databases
+    //=========================================================
     pub groups_db: HashMap<String, Group>,
     pub packages_db: HashMap<String, Package>,
     pub options_db: Vec<OptionItem>,
 
-    // ========= User Selection =========
+    //=========================================================
+    // User Selection
+    //=========================================================
     pub selected_groups: HashSet<String>,
     pub selected_packages: HashSet<String>,
+
+    //=========================================================
+    // Embedded Terminal
+    //=========================================================
+    pub terminal: Option<PtyTerminal>,
+    pub terminal_active: bool,
 }
 
 impl Default for AppState {
@@ -56,13 +73,74 @@ impl Default for AppState {
 
             selected_groups: HashSet::new(),
             selected_packages: HashSet::new(),
+
+            terminal: None,
+            terminal_active: false,
         }
     }
 }
 
 impl AppState {
+    //--------------------------------------------------------
+    // Focus
+    //--------------------------------------------------------
+
     pub fn is_focused(&self, focus: Focus) -> bool {
         self.focus == focus
+    }
+
+    //--------------------------------------------------------
+    // Terminal
+    //--------------------------------------------------------
+
+    pub fn terminal_active(&self) -> bool {
+        self.terminal_active
+    }
+
+    pub fn close_terminal(&mut self) {
+        self.terminal_active = false;
+    }
+
+    pub fn handle_terminal_key(&mut self, key: KeyEvent) -> Result<bool> {
+        let Some(term) = self.terminal.as_mut() else {
+            return Ok(false);
+        };
+
+        if key.code == KeyCode::Esc {
+            self.terminal_active = false;
+            return Ok(true);
+        }
+
+        term.send_key(key)
+            .map_err(|e| color_eyre::Report::msg(e.to_string()))?;
+
+        Ok(true)
+    }
+
+    //--------------------------------------------------------
+    // Install
+    //--------------------------------------------------------
+
+    pub fn start_install(&mut self) -> Result<()> {
+        if self.terminal.is_some() {
+            return Ok(());
+        }
+        self.terminal_active = true;
+
+        let mut args = vec!["pacman".to_string(), "-S".to_string(), "git".to_string()];
+
+        let mut packages = self.selected_package_names();
+
+        if packages.is_empty() {
+            return Ok(());
+        }
+
+        args.append(&mut packages);
+
+        let terminal = PtyTerminal::spawn("sudo", args).map_err(|e| color_eyre::eyre::eyre!(e))?;
+
+        self.terminal = Some(terminal);
+        Ok(())
     }
 
     //--------------------------------------------------------
@@ -102,22 +180,21 @@ impl AppState {
     //--------------------------------------------------------
     // Toggle Group
     //--------------------------------------------------------
+
     pub fn toggle_group(&mut self) {
         let Some(index) = self.group_state.selected() else {
             return;
         };
 
-        // Borrow self only inside this block
         let group_name = {
             let groups = self.groups();
 
             match groups.get(index) {
                 Some(group) => group.name.clone(),
-                _ => return,
+                None => return,
             }
         };
 
-        // Now the borrow has ended, so we can mutate self
         if self.selected_groups.contains(&group_name) {
             self.selected_groups.remove(&group_name);
         } else {
@@ -142,7 +219,7 @@ impl AppState {
     }
 
     //--------------------------------------------------------
-    // Cursor Down
+    // Next
     //--------------------------------------------------------
 
     pub fn next(&mut self) {
@@ -188,7 +265,7 @@ impl AppState {
     }
 
     //--------------------------------------------------------
-    // Cursor Up
+    // Previous
     //--------------------------------------------------------
 
     pub fn previous(&mut self) {
